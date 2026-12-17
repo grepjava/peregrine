@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>A drop-in ASGI and WSGI server for Python, written in Swift.</b><br>
+  <b>A drop-in ASGI server for Python (with WSGI support), written in Swift.</b><br>
   Up to 302,000 requests a second on four CPUs, and FastAPI at 1.2–1.3× uvicorn in the-benchmarker's results.<br>
   HTTP/1.1, HTTP/2, HTTP/3, WebSocket and WebTransport.
 </p>
@@ -30,9 +30,10 @@ peregrine --host 0.0.0.0 --workers 0 main:app    # where you ran: uvicorn main:a
   as many requests on Peregrine as on uvicorn, and Django 7–34× as many as on
   gunicorn. On four CPUs here, BlackSheep reaches 202,000 requests a second and
   FastAPI 77,000. [How that was measured.](https://github.com/grepjava/peregrine#numbers)
-- **Nothing to change in the application.** ASGI 3 and PEP 3333 in full, for
-  FastAPI, Starlette, Django and Flask, with lifespan and WebSockets. The
-  protocol is detected, and the options are the ones you know:
+- **Nothing to change in the application.** ASGI 3 is the primary and
+  recommended interface, with full PEP 3333 WSGI support for existing sync
+  applications (FastAPI, Starlette, Django and Flask, with lifespan and
+  WebSockets). The protocol is detected, and the options are the ones you know:
   [coming from uvicorn or gunicorn](https://github.com/grepjava/peregrine#coming-from-uvicorn-or-gunicorn).
 - **What usually needs a proxy in front, built in.** HTTP/2 and HTTP/3, TLS
   with Let's Encrypt certificates, static files with `sendfile`, compression,
@@ -59,8 +60,8 @@ exactly the `python3` they were installed for.
 ```
 pip install peregrine-server                # wheel if one matches; else compiled
 
+peregrine --port 8000 --workers 0 myapp:app # ASGI (recommended), one worker per CPU
 peregrine --port 8000 myapp:application     # WSGI, protocol auto-detected
-peregrine --port 8000 --workers 0 myapp:app # ASGI, one worker per CPU
 peregrine --reload myapp:app                # restart on source changes
 
 peregrine --http3 --tls-cert cert.pem --tls-key key.pem myapp:app
@@ -166,7 +167,7 @@ at a time without refusing a connection.
 
 | | HTTP/1.1 | HTTP/2 | HTTP/3 | WebSocket | WebTransport |
 | --- | --- | --- | --- | --- | --- |
-| ASGI | ✓ | ✓ | ✓ | ✓ | ✓ |
+| ASGI (recommended) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | WSGI | ✓ | ✓ | ✓ | 501 | 501 |
 
 WebSockets and WebTransport are refused for WSGI rather than half-served: both
