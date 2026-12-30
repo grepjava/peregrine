@@ -547,7 +547,7 @@ def _relocate_windows(target, lib_dir, env):
     are; peregrine/__init__.py adds `lib_dir` to the DLL search path."""
     system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32").lower()
     search = [d for d in env.get("PATH", "").split(os.pathsep) if d]
-    keep_out = ("api-ms-", "ext-ms-", "python", "vcruntime140")
+    keep_out = ("api-ms-", "ext-ms-", "python", "vcruntime140", "dbghelp")
     found = {}
     pending = [target]
     while pending:
