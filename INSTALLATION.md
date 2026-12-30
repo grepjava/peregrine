@@ -325,7 +325,7 @@ S=scripts/peregrine-ext
 
 swift test                                      # the fuzz corpus
 bash scripts/integration-test.sh $S             #  62 end-to-end checks
-python3 scripts/feature-test.py $S              # 251 failure-mode checks
+python3 scripts/feature-test.py $S              # 260 failure-mode checks
 bash scripts/framework-test.sh $S               # against real FastAPI and
                                                 #   Flask applications
 <venv>/bin/python scripts/http2-test.py $S      # 196 against `h2`

@@ -473,7 +473,10 @@ public struct Worker {
             // An HTTP/3 connection has no descriptor of its own, so readiness
             // never reaches it this way.
             return
-        case .writing, .closing:
+        case .closing:
+            discardLingeringInput(slot)
+            return
+        case .writing:
             // Pipelined bytes arriving while the previous response drains: they
             // wait in the socket buffer until we are ready to look at them.
             // Whatever write interest the response has stays; with its bytes
@@ -1204,7 +1207,11 @@ public struct Worker {
             c.pointee.body.clear()
         }
         if !c.pointee.flags.contains(.keepAlive) || c.pointee.flags.contains(.peerClosed) {
-            closeConnection(slot)
+            if c.pointee.bodyRemaining != 0 || c.pointee.flags.contains(.inputAbandoned) {
+                lingerThenClose(slot)
+            } else {
+                closeConnection(slot)
+            }
             return
         }
         c.pointee.state = .readingHead
@@ -1297,6 +1304,10 @@ public struct Worker {
         }
         logAccess(slot, status: status)
         c.pointee.flags.remove(.keepAlive)
+        // Refused before all of it was read: the rest may still be coming.
+        if c.pointee.state == .readingHead || c.pointee.state == .readingBody {
+            c.pointee.flags.insert(.inputAbandoned)
+        }
         dates.refresh()
         c.pointee.write.clear()
         HTTPResponseWriter.writeError(&c.pointee.write, status: status,
@@ -1436,6 +1447,66 @@ public struct Worker {
         if c.pointee.isH3Stream { return "HTTP/3" }
         if c.pointee.isStream { return "HTTP/2" }
         return c.pointee.head.httpMinor == 0 ? "HTTP/1.0" : "HTTP/1.1"
+    }
+
+    // MARK: - Lingering close
+
+    /// How long a lingering connection may go without sending anything, and
+    /// how long it may linger in all, however much it sends.
+    static let lingerIdleMs: UInt64 = 2_000
+    static let lingerTotalMs: UInt64 = 10_000
+
+    /// Closes a connection whose client may still be sending a request that
+    /// has already been answered.
+    ///
+    /// Closing a socket with unread bytes in it, or one that more bytes then
+    /// arrive on, resets the connection, and a reset can discard the response
+    /// before the client has read it. So only the sending side is closed here,
+    /// which tells the client the response is over, and what it still sends is
+    /// thrown away until it closes its end or runs out of time.
+    mutating func lingerThenClose(_ slot: Int) {
+        let c = table[slot]
+        if c.pointee.flags.contains(.peerClosed) || !isSocket(c.pointee.fd) {
+            closeConnection(slot)
+            return
+        }
+        // Sends close_notify. What arrives from here on is discarded without
+        // being decrypted.
+        endTLS(slot)
+        if pg_shutdown_write(c.pointee.fd) != 0 {
+            closeConnection(slot)
+            return
+        }
+        c.pointee.body.destroy()
+        c.pointee.read.clear()
+        c.pointee.state = .closing
+        let now = av_monotonic_ms()
+        c.pointee.lastActivity = now
+        c.pointee.lingerDeadline = now &+ Worker.lingerTotalMs
+        setInterest(slot, .read)
+        discardLingeringInput(slot)
+    }
+
+    /// Throws away what a lingering connection has sent, and closes it once
+    /// the client has closed its end.
+    mutating func discardLingeringInput(_ slot: Int) {
+        let c = table[slot]
+        // Bounded, so that one fast upload cannot hold up the loop.
+        var reads = 0
+        while reads < 16 {
+            c.pointee.read.clear()
+            c.pointee.read.reserve(config.readBufferSize)
+            let n = av_read(c.pointee.fd, c.pointee.read.writePointer,
+                            c.pointee.read.writableBytes)
+            if n > 0 { reads += 1; continue }
+            if n < 0 {
+                let e = av_errno()
+                if av_err_is_intr(e) != 0 { continue }
+                if av_err_is_again(e) != 0 { return }
+            }
+            closeConnection(slot)
+            return
+        }
     }
 
     // MARK: - Teardown
@@ -1657,6 +1728,10 @@ public struct Worker {
                     } else {
                         closeStream(slot, resetWith: .noError)
                     }
+                }
+            case .closing:
+                if idle > Worker.lingerIdleMs || now >= c.pointee.lingerDeadline {
+                    closeConnection(slot)
                 }
             case .http3:
                 // Idleness is the transport's business here: QUIC has its own

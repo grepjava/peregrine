@@ -9,6 +9,11 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
 
 /* The header mirrors three CPython types. Prove the mirrors are exact. */
 _Static_assert(sizeof(pg_ssize_t) == sizeof(Py_ssize_t), "Py_ssize_t mirror");
@@ -719,3 +724,11 @@ void pg_bridge_done(pg_bridge *b) { (void)b; }
 void pg_bridge_stop(pg_bridge *b) { (void)b; }
 
 #endif
+
+int pg_shutdown_write(av_sock fd) {
+#if defined(_WIN32)
+    return shutdown((SOCKET)fd, SD_SEND) == 0 ? 0 : -1;
+#else
+    return shutdown(fd, SHUT_WR);
+#endif
+}

@@ -209,7 +209,9 @@ the application has asked for.
 Answering early leaves the rest of that body on the wire, and it is not a
 request. If what remains is small and already here it is swallowed and the
 connection is reused; otherwise that response is the last one on the
-connection.
+connection. The client may still be sending, so what arrives is discarded for a
+short while before the socket is closed: closing on it at once would reset the
+connection, and the client could lose the response.
 
 A `receive()` made after the response is complete is answered with
 `http.disconnect` rather than parked. The request is over at that point, and a
@@ -551,7 +553,7 @@ only that the understanding is consistent.
 swift test                                      # the fuzz corpus, replayed
                                                 #   through every parser
 bash scripts/integration-test.sh                #  62 end-to-end checks
-python3 scripts/feature-test.py                 # 251 checks for the failure
+python3 scripts/feature-test.py                 # 260 checks for the failure
                                                 #   modes a plain request never
                                                 #   reaches: slow consumers,
                                                 #   stuck-request shutdown,

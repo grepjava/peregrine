@@ -1313,9 +1313,13 @@ def test_body_limit():
     for app, name in (("wsgi_app:application", "WSGI"), ("asgi_app:app", "ASGI")):
         sent, data = paced_upload(app)
         body = data.partition(b"\r\n\r\n")[2]
+        # Told so, or cut off part-way when the application is mid-read. The
+        # rest of a refused upload is discarded, so having sent it proves
+        # nothing.
+        status = data.split(b"\r\n")[0]
         check("%s: a paced upload cannot walk past --max-body" % name,
-              sent <= 2048 and b"200 OK" not in data.split(b"\r\n")[0],
-              "sent %d bytes and got %r" % (sent, data.split(b"\r\n")[0]))
+              b" 413 " in status or (sent <= 2048 and b"200 OK" not in status),
+              "sent %d bytes and got %r" % (sent, status))
         check("%s: and none of it comes back echoed" % name,
               body.count(b"x") < 1024,
               "echoed %d bytes" % body.count(b"x"))
@@ -1628,6 +1632,100 @@ def test_streaming_request_bodies():
         is_("a body split across packets round trips exactly", body, payload)
 
         is_("the server is still healthy afterwards", server.get("/")[0], 200)
+
+
+def test_early_answer_mid_upload():
+    print("\nAnswering while the client is still sending")
+
+    # Closing on a client that is still writing resets the connection, and the
+    # reset can take the response with it. It is a race, so each shape of
+    # upload is tried many times over.
+    def upload(server, size, chunked, extra=b""):
+        s = server.connect(timeout=10)
+        try:
+            s.sendall(b"POST /reject HTTP/1.1\r\nHost: x\r\n" + extra
+                      + (b"Transfer-Encoding: chunked\r\n\r\n" if chunked
+                         else b"Content-Length: %d\r\n\r\n" % size))
+            for start in range(0, size, 16384):
+                piece = b"x" * min(16384, size - start)
+                s.sendall(b"%x\r\n%s\r\n" % (len(piece), piece) if chunked else piece)
+            if chunked:
+                s.sendall(b"0\r\n\r\n")
+            data = b""
+            while True:
+                got = s.recv(65536)
+                if not got:
+                    break
+                data += got
+                # A reused connection stays open, so its end is not waited for.
+                if data.endswith(b"denied\n"):
+                    break
+            return data.partition(b"\r\n")[0]
+        except OSError as exc:
+            return type(exc).__name__.encode()
+        finally:
+            s.close()
+
+    def outcomes(server, *args):
+        return {upload(server, *args) for _ in range(40)}
+
+    refused = {b"HTTP/1.1 403 Forbidden"}
+    with Server(port=free_port()) as server:
+        is_("a chunked upload is told it was refused",
+            outcomes(server, 262144, True), refused)
+        is_("so is one larger than the body high water mark",
+            outcomes(server, 1048576, False), refused)
+        is_("and one that asked for the connection to be closed",
+            outcomes(server, 262144, False, b"Connection: close\r\n"), refused)
+
+        # Lingering for the rest of an upload is bounded: a client that sends
+        # nothing more, and never closes its end, is not waited for.
+        s = server.connect(timeout=10)
+        s.sendall(b"POST /reject HTTP/1.1\r\nHost: x\r\n"
+                  b"Transfer-Encoding: chunked\r\n\r\n1\r\nA\r\n")
+        while s.recv(4096):
+            pass
+        began = time.monotonic()
+        closed = False
+        while not closed and time.monotonic() - began < 8:
+            time.sleep(0.25)
+            # Only once the server has closed its end does a write draw a
+            # reset, which the write after it reports.
+            try:
+                s.sendall(b"1\r\nA\r\n" if time.monotonic() - began > 4 else b"")
+            except OSError:
+                closed = True
+        s.close()
+        check("a client that goes quiet is not waited for", closed,
+              "still open after %.1fs" % (time.monotonic() - began))
+
+        # Nor is one that never stops.
+        s = server.connect(timeout=10)
+        s.sendall(b"POST /reject HTTP/1.1\r\nHost: x\r\n"
+                  b"Transfer-Encoding: chunked\r\n\r\n")
+        began = time.monotonic()
+        closed = False
+        while not closed and time.monotonic() - began < 20:
+            try:
+                s.sendall(b"1\r\nA\r\n")
+                time.sleep(0.1)
+            except OSError:
+                closed = True
+        elapsed = time.monotonic() - began
+        s.close()
+        check("nor is one that never stops sending (%.1fs)" % elapsed,
+              closed and elapsed > 5, "closed: %s after %.1fs" % (closed, elapsed))
+        is_("the server is still healthy afterwards", server.get("/")[0], 200)
+
+    with Server(port=free_port(), tls=True) as server:
+        is_("a chunked upload over TLS is told it was refused",
+            outcomes(server, 262144, True), refused)
+
+    for app, name in (("wsgi_app:application", "WSGI"), ("asgi_app:app", "ASGI")):
+        with Server("--max-body", "1024", port=free_port(), app=app) as server:
+            is_("%s: an upload over --max-body is told so" % name,
+                {line.split()[1] if b" " in line else line
+                 for line in outcomes(server, 262144, False)}, {b"413"})
 
 
 def test_request_backpressure():
@@ -2276,6 +2374,7 @@ def main():
     print("peregrine feature tests (%s)" % BIN)
     for test in (test_header_shapes, test_factory, test_websockets, test_backpressure,
                  test_tls, test_response_length, test_streaming_request_bodies,
+                 test_early_answer_mid_upload,
                  test_request_backpressure, test_receive_after_response,
                  test_websocket_control_independence,
                  test_wsgi_threads, test_wsgi_streaming, test_access_log,

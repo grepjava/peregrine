@@ -20,6 +20,15 @@ version reached PyPI, in UTC.
 
 ## Unreleased
 
+### Fixed
+
+- A response sent before the whole request body had arrived could be lost to a
+  connection reset: an application refusing an upload early, or Peregrine's own
+  413 for a body over `--max-body`. Large and chunked uploads were the most
+  exposed. Peregrine now closes its sending side and discards what the client
+  is still sending, until the client closes, sends nothing for 2 seconds, or
+  10 seconds have passed.
+
 ---
 
 ## 1.2.0 — 2026-10-21

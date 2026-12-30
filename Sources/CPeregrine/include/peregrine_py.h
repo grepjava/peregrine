@@ -24,6 +24,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "avian_sys.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,6 +94,10 @@ int  pg_bridge_take(pg_bridge *b);
 void pg_bridge_done(pg_bridge *b);
 /* Stops and joins the thread, with the GIL released while it waits. */
 void pg_bridge_stop(pg_bridge *b);
+
+/* Closes the sending half of a connected socket and leaves the other half
+ * open. 0, or -1 when the peer is already gone. */
+int pg_shutdown_write(av_sock fd);
 
 /* --- reference counting -------------------------------------------------- */
 

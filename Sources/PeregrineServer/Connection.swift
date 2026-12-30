@@ -37,7 +37,9 @@ public enum ConnState: UInt8 {
     case http3
     /// Response bytes are queued and the socket is not yet drained.
     case writing
-    /// Everything is written; close once the buffer empties.
+    /// Everything is written. A stream waits for the rest of its request, and
+    /// a connection for its client to stop sending: see
+    /// `Worker.lingerThenClose`.
     case closing
 }
 
@@ -117,6 +119,10 @@ public struct ConnFlags: OptionSet, Sendable {
     /// A stream's WSGI producer is queued to go on (Worker.parkedWSGIQueue).
     public static let drainQueued      = ConnFlags(rawValue: 1 << 22)
 
+    /// The request was refused before all of it had been read, so the client
+    /// may still be sending it.
+    public static let inputAbandoned   = ConnFlags(rawValue: 1 << 23)
+
     /// Everything that describes one request rather than the connection.
     /// Cleared when a keep-alive connection starts its next request; missing
     /// one of these here would leak state across a pipelined request.
@@ -169,6 +175,9 @@ public struct Connection {
     public var bodyRemaining: Int = 0
 
     public var lastActivity: UInt64 = 0
+    /// When a lingering connection is closed whatever its client is doing.
+    /// Meaningful only in `.closing`.
+    public var lingerDeadline: UInt64 = 0
     public var requestCount: UInt32 = 0
     /// Monotonic microseconds at the moment this request was dispatched, for
     /// the access log's duration. Only read when --access-log is on, and only
