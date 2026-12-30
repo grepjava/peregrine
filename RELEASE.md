@@ -20,6 +20,10 @@ version reached PyPI, in UTC.
 
 ## Unreleased
 
+---
+
+## 1.2.1 — 2026-12-30
+
 ### Fixed
 
 - A response sent before the whole request body had arrived could be lost to a
