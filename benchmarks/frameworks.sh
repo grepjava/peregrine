@@ -8,6 +8,7 @@
 #
 #   bash benchmarks/frameworks.sh > results.tsv
 #   FRAMEWORKS=blacksheep SERVERS=peregrine-ext bash benchmarks/frameworks.sh
+#   SOURCES=v2 ROUTE=upload FRAMEWORKS="asgi fastapi" bash benchmarks/frameworks.sh
 #   LOAD=closed PIN=0:1-3 FRAMEWORKS=elysia SERVERS=elysia-bun bash benchmarks/frameworks.sh
 #
 # The load is the upstream collect command, flag for flag (.tasks/config.rake
@@ -90,7 +91,16 @@ CONTRACT=${CONTRACT:-$ROOT/benchmarks/contract}
 # SOURCES=upstream runs each Python framework from benchmarks/web-frameworks/,
 # the suite's peregrine-* entries (Flask and BlackSheep from its flask and
 # blacksheep entries) copied as they are, instead of from CONTRACT.
+# SOURCES=v2 runs the v2 scenario's applications, benchmarks/contract_v2/.
 SOURCES=${SOURCES:-contract}
+[ "$SOURCES" = v2 ] && CONTRACT=$ROOT/benchmarks/contract_v2
+# The request to measure, by its name in contract_v2/v2_request.py. The v1
+# applications answer index and create the same way; the others need SOURCES=v2.
+ROUTE=${ROUTE:-index}
+case "$ROUTE" in
+index | create) ;;
+*) [ "$SOURCES" = v2 ] || { echo "ROUTE=$ROUTE needs SOURCES=v2" >&2; exit 1; } ;;
+esac
 BASE_PYTHONPATH=${PYTHONPATH:-}
 # Where peregrine-ext loads peregrine._native from: another checkout, built
 # with scripts/build-extension.sh, to compare two versions in one session.
@@ -98,8 +108,20 @@ EXT_ROOT=${EXT_ROOT:-$ROOT}
 # Extra flags for both peregrine servers, e.g. "--cache-size 64".
 # shellcheck disable=SC2206 -- deliberately split into words.
 PEREGRINE_ARGS=(${PEREGRINE_EXTRA_ARGS:-})
-URL="http://127.0.0.1:$PORT/"
 OUT=$(mktemp -d)
+request=$(python3 "$ROOT/benchmarks/contract_v2/v2_request.py" "$ROUTE" "$OUT") || exit 1
+{ read -r METHOD; read -r TARGET; read -r CONTENT_TYPE; read -r BODY; } <<< "$request"
+READY_URL="http://127.0.0.1:$PORT/"
+URL="http://127.0.0.1:$PORT$TARGET"
+# The same request for each client: zrk, oha, and curl for the check in start.
+ZRK_REQUEST=(-m "$METHOD")
+OHA_REQUEST=(-m "$METHOD")
+CURL_REQUEST=(-X "$METHOD")
+if [ -n "$BODY" ]; then
+    ZRK_REQUEST+=(-H "Content-Type: $CONTENT_TYPE" -b "@$BODY")
+    OHA_REQUEST+=(-H "Content-Type: $CONTENT_TYPE" -D "$BODY")
+    CURL_REQUEST+=(-H "Content-Type: $CONTENT_TYPE" --data-binary "@$BODY")
+fi
 
 # Only the server this script started is stopped, and as a process group, so
 # the workers it forked go with it and no unrelated server is touched.
@@ -179,17 +201,22 @@ fastpysgi.run(app, sys.argv[2], int(sys.argv[3]), workers=int(sys.argv[4]))' \
         cd "$ROOT" ;;
     esac > "$OUT/$server-$framework.log" 2>&1
     for _ in $(seq 1 60); do
-        curl -s -o /dev/null --max-time 1 "$URL" && return 0
+        curl -s -o /dev/null --max-time 1 "$READY_URL" && break
         sleep 0.25
     done
+    # A route that answers with an error is not worth measuring.
+    local status
+    status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${CURL_REQUEST[@]}" "$URL")
+    [ "$status" = 200 ] && return 0
+    echo "$METHOD $TARGET answered $status" >> "$OUT/$server-$framework.log"
     return 1
 }
 
 warm_up() {
     if [ "$LOAD" = closed ]; then
-        "${PIN_LOAD[@]}" "$OHA" -z 5s -c 50 --no-tui "$URL" > /dev/null 2>&1
+        "${PIN_LOAD[@]}" "$OHA" -z 5s -c 50 --no-tui "${OHA_REQUEST[@]}" "$URL" > /dev/null 2>&1
     else
-        "${PIN_LOAD[@]}" "$ZRK" -c 50 -d 5s --plain "$URL" > /dev/null 2>&1
+        "${PIN_LOAD[@]}" "$ZRK" -c 50 -d 5s --plain "${ZRK_REQUEST[@]}" "$URL" > /dev/null 2>&1
     fi
 }
 
@@ -199,7 +226,7 @@ one_run() {
     rm -f "$json"
     if [ "$LOAD" = closed ]; then
         "${PIN_LOAD[@]}" "$OHA" -z "$DURATION" -c "$1" --no-tui --output-format json \
-            -o "$json" "$URL" > /dev/null 2>&1
+            "${OHA_REQUEST[@]}" -o "$json" "$URL" > /dev/null 2>&1
         python3 - "$json" <<'PY'
 import json, sys
 try:
@@ -220,7 +247,7 @@ print("%.0f %.3f %.3f %.3f %.3f %d" % (d["summary"]["requestsPerSec"], ms("p50")
 PY
         return
     fi
-    "${PIN_LOAD[@]}" "$ZRK" --plain -c "$1" -d "$DURATION" -m GET --format json --output "$json" \
+    "${PIN_LOAD[@]}" "$ZRK" --plain -c "$1" -d "$DURATION" "${ZRK_REQUEST[@]}" --format json --output "$json" \
         -R"$RATE" --interval 1s --timeout 8s --latency "$URL" > /dev/null 2>&1
     python3 - "$json" <<'PY'
 import json, sys

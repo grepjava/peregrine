@@ -179,7 +179,11 @@ VENV=~/wf314-venv SOURCES=upstream WORKERS=$(nproc) AGG=mean \
 
 [benchmarks/frameworks.sh](benchmarks/frameworks.sh) prints one line per entry
 and level, with every run. `WORKERS`, `CONNS`, `RUNS`, `AGG`, `RATE`,
-`DURATION`, `FRAMEWORKS`, `SERVERS`, `SOURCES`, `VENV`, `ZRK`, `EXT_ROOT`,
+`DURATION`, `FRAMEWORKS`, `SERVERS`, `SOURCES`, `ROUTE`, `VENV`, `ZRK`, `EXT_ROOT`,
 `PEREGRINE_EXTRA_ARGS` and `BUN` override the defaults. The Elysia entry needs
 [Bun](https://bun.sh) and port 3000, since the suite's `app.ts` listens there;
 the script runs `bun install` the first time.
+
+`SOURCES=v2` runs the suite's newer six-route scenario instead, one `ROUTE` at a
+time: [benchmarks/contract_v2/](benchmarks/contract_v2/). The figures above are
+all v1, `GET /`.
